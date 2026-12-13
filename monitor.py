@@ -13,6 +13,7 @@ import sys
 from email.message import EmailMessage
 
 import requests
+from playwright.sync_api import sync_playwright
 
 MOVIE_KEYWORD = os.getenv("MOVIE_KEYWORD", "doomsday").lower()
 
@@ -33,17 +34,43 @@ HEADERS = {
 }
 
 
+BLOCK_MARKERS = ("just a moment", "access denied", "attention required", "403 forbidden")
+
+
+def check_pages(urls):
+    """Open each page in real Chrome. Returns (found, blocked_count)."""
+    found, blocked = False, 0
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="chrome", headless=True)
+        ctx = browser.new_context(
+            user_agent=HEADERS["User-Agent"],
+            locale="en-US",
+            viewport={"width": 1366, "height": 800},
+        )
+        page = ctx.new_page()
+        for url in urls:
+            try:
+                resp = page.goto(url, wait_until="networkidle", timeout=45000)
+                page.wait_for_timeout(2000)
+                title = (page.title() or "").lower()
+                text = re.sub(r"\s+", " ", page.content()).lower()
+                status = resp.status if resp else 0
+                if status in (401, 403, 429) or any(m in title for m in BLOCK_MARKERS):
+                    print(f"[warn] {url} blocked (HTTP {status}, title: {title!r})")
+                    blocked += 1
+                    continue
+                print(f"[ok] loaded {url} (HTTP {status})")
+                if MOVIE_KEYWORD in text:
+                    found = True
+            except Exception as e:
+                print(f"[warn] could not load {url}: {e}")
+                blocked += 1
+        browser.close()
+    return found, blocked
+
+
 def page_mentions_movie(url: str) -> bool:
-    try:
-        r = requests.get(url, headers=HEADERS, timeout=30)
-    except requests.RequestException as e:
-        print(f"[warn] could not fetch {url}: {e}")
-        return False
-    if r.status_code != 200:
-        print(f"[warn] {url} returned HTTP {r.status_code} (possible bot block)")
-        return False
-    text = re.sub(r"\s+", " ", r.text).lower()
-    return MOVIE_KEYWORD in text
+    return check_pages([url])[0]
 
 
 def send_email(subject: str, body: str) -> None:
@@ -85,18 +112,20 @@ def notify(subject: str, body: str) -> None:
 
 
 def main() -> int:
-    if any(page_mentions_movie(u) for u in LIVE_PAGES):
+    found, blocked = check_pages(LIVE_PAGES)
+    if found:
         notify(
             "Avengers: Doomsday tickets are LIVE!",
             "Star Cineplex now lists Avengers: Doomsday. Book now: https://starcineplex.com/showtimes",
         )
-        # Marker file so the workflow can switch itself off after alerting.
         open("notified.flag", "w").close()
         return 0
 
+    if blocked == len(LIVE_PAGES):
+        print("ERROR: every page was blocked, so the check could not run.")
+        return 1  # shows a red X in the Actions tab so you notice
+
     print("Not live yet.")
-    if os.getenv("HEADS_UP") == "1" and page_mentions_movie(SOON_PAGE):
-        print("(listed under Coming Soon)")
     return 0
 
 
