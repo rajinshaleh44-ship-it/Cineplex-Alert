@@ -1,0 +1,34 @@
+name: Star Cineplex watcher
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # every 5 minutes (GitHub may delay by a few minutes)
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Run monitor
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          TWILIO_SID: ${{ secrets.TWILIO_SID }}
+          TWILIO_TOKEN: ${{ secrets.TWILIO_TOKEN }}
+          TWILIO_FROM: ${{ secrets.TWILIO_FROM }}
+          PHONE_TO: ${{ secrets.PHONE_TO }}
+        run: python monitor.py
+      - name: Stop after alerting
+        if: hashFiles('notified.flag') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow disable "Star Cineplex watcher" --repo "${{ github.repository }}"
